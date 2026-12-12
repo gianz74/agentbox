@@ -11,16 +11,12 @@ Network posture:
 * ``--no-map-gw`` is mandatory. Without it pasta maps the gateway address back to
   the host, so the sandbox could reach every host-localhost service via
   ``http://<gateway>:<port>`` -- the exact isolation the wrapper exists to prevent.
-  It closes the *gateway* path only; namespace-loopback forwarding is a separate
-  pasta mechanism (``-T``/``-U``), handled below.
+  It closes the *gateway* path only; loopback port forwarding is a separate pasta
+  mechanism (``-T``/``-U``/``-t``/``-u``), handled below.
 * ``--dns-forward <gateway>`` makes pasta answer DNS on the gateway address and
   forward to the host's real resolver, which is what the synthesized
   ``/etc/resolv.conf`` points at. This works even when the host uses a loopback
   stub resolver (otherwise unreachable from inside the namespace).
-* ``-T <port>`` forwards a single port from the namespace loopback out to the
-  host's loopback, one per port the agent's launch hook names. With no ports,
-  ``-T none`` closes TCP, because pasta's default ``auto`` would forward
-  **every** host-loopback port.
 * ``-4`` always: the sandbox network is IPv4-only. pasta's ``-T`` cannot bind a
   single family (it rejects a listen address), so without ``-4`` it listens on
   both ``127.0.0.1`` and ``::1`` for every forwarded port and splices each family
@@ -31,8 +27,25 @@ Network posture:
   on the host, and ``127.0.0.1`` wins. The cost: no IPv6 for the sandbox at all,
   so a ``[::1]`` URL fails inside however the host service binds -- which is why
   :data:`LOOPBACK_HOSTS` omits it.
-* ``-U none`` always. Agents need no UDP to the host loopback (MCP and gateways are
-  TCP); it also stops pasta mirroring UDP for each named TCP port.
+
+Port forwarding: pasta's default for every forwarding flag is ``auto``, so each
+direction is stated, and an empty one is spelled ``none``:
+
+* ``-T`` (out, TCP): the namespace loopback to the host's loopback, one port per
+  port the agent's launch hook names. ``auto`` would forward **every**
+  host-loopback port.
+* ``-U`` (out, UDP): never. Agents need no UDP to the host loopback (MCP and
+  gateways are TCP).
+* ``-t`` (in, TCP): a context's ``publish`` ports, bound on the host loopback only
+  (``-t 127.0.0.1/<port>``). ``auto`` would bind each port a sandbox server listens
+  on, on **every** host interface, so the LAN could reach it. pasta delivers such
+  a connection to the namespace's own address, not its loopback: the server
+  inside must listen on ``0.0.0.0``.
+* ``-u`` (in, UDP): never. ``auto`` would bind every UDP port a sandbox process
+  binds on every host interface.
+
+Closing both UDP directions also stops pasta mirroring UDP for each forwarded TCP
+port.
 
 ``--die-with-parent`` on the sandbox plus pasta's foreground mode (``-f``) make
 pasta exit when the (ephemeral) sandbox does.
@@ -89,18 +102,17 @@ def gateway() -> str:
 
 
 def wrap_argv(
-    inner_argv: list[str], *, gateway: str, ports=()
+    inner_argv: list[str], *, gateway: str, ports=(), publish=()
 ) -> list[str]:
     """Wrap *inner_argv* (the sandbox command) so ``pasta`` is its parent.
 
-    Builds ``pasta -4 --config-net -f -q --no-map-gw --dns-forward <gateway> -U none
-    (-T none | -T <port>...) -- <inner_argv...>``: pasta sets up the isolated
-    netns, then runs the sandbox inside it. *ports* is the iterable of
-    host-loopback ports to forward (those the agent's launch hook names);
-    one ``-T`` is emitted per distinct port, in first-seen order, with ``None``
-    entries and duplicates dropped. pasta's ``-T``/``-U`` default is ``auto``,
-    which forwards every host-loopback port, so when no port survives the
-    absence is made explicit with ``-T none``.
+    Builds ``pasta -4 --config-net -f -q --no-map-gw --dns-forward <gateway>
+    -T ... -U none -t ... -u none -- <inner_argv...>``: pasta sets up the isolated
+    netns, then runs the sandbox inside it. Each forwarding direction goes through
+    :func:`_forwards`. *ports* are the host-loopback TCP ports forwarded out (those
+    the agent's launch hook names; ``None`` entries dropped); *publish* are the TCP
+    ports forwarded in, bound on the host's loopback only (``127.0.0.1/<port>``).
+    UDP is closed both ways.
     """
     argv = [
         PASTA,
@@ -111,16 +123,26 @@ def wrap_argv(
         "--no-map-gw",
         "--dns-forward",
         gateway,
-        "-U",
-        "none",
     ]
-    seen: set[int] = set()
-    for port in ports:
-        if port is None or port in seen:
-            continue
-        seen.add(port)
-        argv += ["-T", str(port)]
-    if not seen:
-        argv += ["-T", "none"]
+    # Every direction is stated: pasta's default for each of them is ``auto``.
+    for flag, operands in (
+        ("-T", (str(p) for p in ports if p is not None)),  # out to host loopback, TCP
+        ("-U", ()),  # out, UDP: never
+        ("-t", (f"127.0.0.1/{p}" for p in publish)),  # in from host loopback, TCP
+        ("-u", ()),  # in, UDP: never
+    ):
+        argv += _forwards(flag, operands)
     argv += ["--", *inner_argv]
     return argv
+
+
+def _forwards(flag: str, operands) -> list[str]:
+    """``flag operand`` per distinct operand, in first-seen order; ``flag none`` if none.
+
+    pasta's default for every forwarding flag is ``auto``, so an empty list must be
+    spelled out as ``none``.
+    """
+    distinct = dict.fromkeys(operands)
+    if not distinct:
+        return [flag, "none"]
+    return [tok for op in distinct for tok in (flag, op)]

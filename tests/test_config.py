@@ -591,3 +591,26 @@ def test_ensure_user_config_idempotent_no_overwrite(tmp_path):
     assert again == path
     cfg = load_config(path)
     assert [m.path for m in cfg.mounts] == [os.path.expanduser("~/custom")]
+
+
+def test_context_publish_parsed_in_order(tmp_path):
+    cfg = load_config(_write(tmp_path, """\
+[[contexts]]
+name    = "site"
+when    = ["~/site"]
+publish = [8000, 8001, 8000]
+"""))
+    # Kept as written: wrap_argv drops the duplicate.
+    assert cfg.contexts[0].publish == (8000, 8001, 8000)
+
+
+def test_context_publish_absent_defaults_empty(tmp_path):
+    cfg = load_config(_write(tmp_path, '[[contexts]]\nname = "a"\nwhen = ["~/a"]\n'))
+    assert cfg.contexts[0].publish == ()
+
+
+@pytest.mark.parametrize("value", ['8000', '[0]', '[65536]', '["8000"]', '[true]'])
+def test_context_publish_invalid_rejected(tmp_path, value):
+    with pytest.raises(ConfigError, match="publish"):
+        load_config(_write(
+            tmp_path, f'[[contexts]]\nname = "a"\nwhen = ["~/a"]\npublish = {value}\n'))

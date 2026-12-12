@@ -171,22 +171,46 @@ def _servers_config(directory, port):
         {"mcpServers": {"g": {"type": "http", "url": f"http://localhost:{port}/mcp"}}}))
 
 
-def _forwarded(tmp_path, monkeypatch, *, cwd, home, config=None):
-    """The ``-T`` operands pasta gets for a stubbed claude launch."""
+def _forwarded(tmp_path, monkeypatch, *, cwd, home, config=None, flag="-T"):
+    """The *flag* (``-T`` or ``-t``) operands pasta gets for a stubbed claude launch."""
     monkeypatch.setattr(run_mod, "ensure_store", lambda *a, **k: tmp_path / "store")
     monkeypatch.setattr(run_mod, "store_launch", lambda *a, **k: StoreLaunch(
         binds=(), path="/usr/bin", exec_path="/s/claude"))
     captured = {}
 
-    def fake_run(spec, *, ports=(), gateway=None):
-        captured["argv"] = net.wrap_argv(["X"], gateway="10.0.2.2", ports=ports)
+    def fake_run(spec, *, ports=(), publish=(), gateway=None):
+        captured["argv"] = net.wrap_argv(
+            ["X"], gateway="10.0.2.2", ports=ports, publish=publish)
         return 0
 
     monkeypatch.setattr(run_mod.sandbox, "run", fake_run)
     assert run_mod.run(CLAUDE, config=parse_config(config or {}), cwd=cwd,
                        home=str(home), env={}) == 0
     argv = captured["argv"]
-    return [argv[i + 1] for i, tok in enumerate(argv) if tok == "-T"]
+    return [argv[i + 1] for i, tok in enumerate(argv) if tok == flag]
+
+
+def test_run_publishes_the_matched_context_ports(tmp_path, monkeypatch):
+    home, work = tmp_path / "home", tmp_path / "work"
+    (work / "site").mkdir(parents=True)
+    home.mkdir()
+    config = {"contexts": [
+        {"name": "site", "when": [str(work / "site")], "publish": [8000, 8001]},
+        {"name": "other", "when": [str(work)]},
+    ]}
+    assert _forwarded(tmp_path, monkeypatch, cwd=str(work / "site"), home=home,
+                      config=config, flag="-t") == ["127.0.0.1/8000", "127.0.0.1/8001"]
+    # Another context's ports are not published.
+    assert _forwarded(tmp_path, monkeypatch, cwd=str(work), home=home,
+                      config=config, flag="-t") == ["none"]
+
+
+def test_run_without_a_context_publishes_nothing(tmp_path, monkeypatch):
+    home, work = tmp_path / "home", tmp_path / "work"
+    work.mkdir()
+    home.mkdir()
+    assert _forwarded(tmp_path, monkeypatch, cwd=str(work), home=home,
+                      flag="-t") == ["none"]
 
 
 def test_run_forwards_configured_mcp_port_to_pasta(tmp_path, monkeypatch):

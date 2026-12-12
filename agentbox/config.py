@@ -131,6 +131,9 @@ class Context:
     # ``exec claude``, never baked in.
     env: Mapping[str, str] = field(default_factory=dict)
     forward: tuple[str, ...] = ()
+    # TCP ports a server inside the sandbox listens on that the host may reach:
+    # each is bound on the host's loopback only and forwarded into the sandbox.
+    publish: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -464,6 +467,7 @@ def _parse_context(
         included.append(groups[gname])
 
     env, forward = _parse_env(raw.get("env"), f"context {name!r}.env")
+    publish = _parse_publish(raw.get("publish"), f"context {name!r}.publish")
 
     return Context(
         name=name,
@@ -471,7 +475,24 @@ def _parse_context(
         mounts=_flatten_context_mounts(included, inline_mounts),
         env=env,
         forward=forward,
+        publish=publish,
     )
+
+
+def _parse_publish(raw: object, where: str) -> tuple[int, ...]:
+    """Parse a context's ``publish`` list of TCP ports (1-65535).
+
+    Duplicates are kept: :func:`agentbox.net.wrap_argv` drops them.
+    """
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ConfigError(f"{where}: expected an array of port numbers")
+    for i, port in enumerate(raw):
+        # bool is an int subclass: `true` is not a port.
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            raise ConfigError(f"{where}[{i}]: expected a TCP port number (1-65535)")
+    return tuple(raw)
 
 
 def parse_config(data: dict, *, source: str = "<config>") -> Config:
@@ -663,6 +684,7 @@ _DEFAULT_CONFIG_TOML = """\
 # when    = ["~/work/acme-api"]
 # include = ["acme-creds"]
 # env     = { DEPLOY_ENV = "work", forward = ["WORK_TOKEN"] }  # overrides global [env]
+# publish = [8000]  # host's 127.0.0.1:8000 reaches a server on 0.0.0.0:8000 inside
 #   [[contexts.mounts]]
 #   path    = "~/work"  # whole-tree mount (broad)
 #   exclude = ["secrets"]  # masked: appears as an empty read-only dir

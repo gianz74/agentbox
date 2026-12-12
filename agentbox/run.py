@@ -265,4 +265,7 @@ def run(
             path=sl.path,
             chdir=resolution.cwd,
         )
-        return sandbox.run(spec, ports=list(plan.ports), gateway=gateway)
+        publish = matched.publish if matched is not None else ()
+        return sandbox.run(
+            spec, ports=list(plan.ports), publish=publish, gateway=gateway
+        )

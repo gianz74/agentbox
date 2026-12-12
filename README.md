@@ -36,8 +36,13 @@ list them under `[[mounts]]`.
   closed by default (`-T none`, `-U none`). The only exceptions are the exact TCP
   loopback ports an agent's launch hook names (`-T <port>`; for claude, the IDE
   bridge port and loopback MCP servers/gateway from its config or
-  `--mcp-config`). UDP is never forwarded. The sandbox network is IPv4-only
-  (`-4`), so `[::1]` URLs do not work inside; use `localhost` or `127.0.0.1`.
+  `--mcp-config`). Inbound, nothing is forwarded either (`-t none`): pasta's
+  default would bind every port a sandbox server listens on, on all of the
+  host's interfaces. A context's `publish` ports are the exception, bound on the
+  host's loopback only (`-t 127.0.0.1/<port>`). UDP is never forwarded, in
+  either direction (`-U none`, `-u none`). The
+  sandbox network is IPv4-only (`-4`), so `[::1]` URLs do not work inside; use
+  `localhost` or `127.0.0.1`.
 * **Frozen store.** `box <agent> setup` performs a real native install of the
   agent's CLI, redirected into a wrapper-private store at
   `~/.local/share/box/<agent>/store`, with self-update disabled. The store is
@@ -125,6 +130,21 @@ version = "2.1.150"        # optional; unset = latest at setup time
 > The same applies to `[agents.opencode].version`: opencode's installer *can* pin,
 > but its lone binary exposes no version label for the freshness check to verify,
 > so a pin would likewise rebuild every launch. See `agentbox/agents/opencode.py`.
+
+To view from the host a server the agent runs inside the sandbox (docs, a page
+preview), list its port under the context's `publish`:
+
+```toml
+[[contexts]]
+name    = "site"
+when    = ["~/site"]
+publish = [8000]           # the host's http://127.0.0.1:8000 reaches it
+```
+
+The server must listen on `0.0.0.0` inside the sandbox: pasta delivers a
+published connection to the namespace's own address, not its loopback, so a
+server bound to `127.0.0.1` refuses it. Only the host itself can connect; the
+port is not open to the network.
 
 The shipped default file documents every table inline; read it after the first
 run.
