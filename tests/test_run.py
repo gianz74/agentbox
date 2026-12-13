@@ -15,7 +15,9 @@ from agentbox import net
 from agentbox import run as run_mod
 from agentbox.agents import AGENTS
 from agentbox.config import MountSpec, parse_config
+from agentbox.mounts import NO_CONTEXT
 from agentbox.run import build_env, ensure_default_mount_sources
+from agentbox.sandbox import Bind
 from agentbox.store import StoreLaunch
 
 CLAUDE = AGENTS["claude"]
@@ -33,7 +35,7 @@ def _cfg(env=None, contexts=None):
 
 def test_universal_baseline_is_forwarded():
     host = {"TERM": "xterm", "LC_ALL": "C", "RANDOM_HOST_VAR": "x"}
-    env = build_env(CLAUDE, _cfg(), None, host)
+    env = build_env(CLAUDE, _cfg(), NO_CONTEXT, host)
     assert env["TERM"] == "xterm"
     assert env["LC_ALL"] == "C"
     assert "RANDOM_HOST_VAR" not in env  # only the baseline + agent surface carries
@@ -42,7 +44,7 @@ def test_universal_baseline_is_forwarded():
 def test_agent_env_surface_is_forwarded():
     # claude reads ANTHROPIC_*/CLAUDE_* (its env_prefixes); a stray var does not.
     host = {"ANTHROPIC_API_KEY": "sk", "CLAUDE_FOO": "1", "OPENAI_KEY": "no"}
-    env = build_env(CLAUDE, _cfg(), None, host)
+    env = build_env(CLAUDE, _cfg(), NO_CONTEXT, host)
     assert env["ANTHROPIC_API_KEY"] == "sk"
     assert env["CLAUDE_FOO"] == "1"
     assert "OPENAI_KEY" not in env
@@ -51,7 +53,7 @@ def test_agent_env_surface_is_forwarded():
 def test_identity_and_launcher_keys_are_dropped():
     # HOME/USER/PATH on the host are never carried in -- the sandbox sets its own.
     host = {"HOME": "/wrong", "USER": "wrong", "PATH": "/wrong/bin", "TERM": "xterm"}
-    env = build_env(CLAUDE, _cfg(), None, host)
+    env = build_env(CLAUDE, _cfg(), NO_CONTEXT, host)
     assert "HOME" not in env and "USER" not in env and "PATH" not in env
     assert env["TERM"] == "xterm"
 
@@ -70,14 +72,14 @@ def test_scope_precedence_context_over_global_over_baseline():
 
 def test_forward_skips_unset_host_var():
     cfg = _cfg(env={"forward": ["MISSING"]})
-    env = build_env(CLAUDE, cfg, None, {"TERM": "xterm"})
+    env = build_env(CLAUDE, cfg, NO_CONTEXT, {"TERM": "xterm"})
     assert "MISSING" not in env
 
 
 def test_literal_overrides_forwarded_value():
     host = {"X": "host"}
     cfg = _cfg(env={"X": "literal", "forward": ["X"]})
-    env = build_env(CLAUDE, cfg, None, host)
+    env = build_env(CLAUDE, cfg, NO_CONTEXT, host)
     assert env["X"] == "literal"  # the literal wins over the forwarded host value
 
 
@@ -86,19 +88,19 @@ def test_literal_overrides_forwarded_value():
 
 def test_agent_runtime_env_is_injected():
     # copilot freezes self-update via a fixed COPILOT_AUTO_UPDATE=false literal.
-    env = build_env(COPILOT, _cfg(), None, {"TERM": "xterm"})
+    env = build_env(COPILOT, _cfg(), NO_CONTEXT, {"TERM": "xterm"})
     assert env["COPILOT_AUTO_UPDATE"] == "false"
 
 
 def test_no_runtime_env_for_an_agent_without_one():
-    env = build_env(CLAUDE, _cfg(), None, {"TERM": "xterm"})
+    env = build_env(CLAUDE, _cfg(), NO_CONTEXT, {"TERM": "xterm"})
     assert "COPILOT_AUTO_UPDATE" not in env
 
 
 def test_config_env_can_still_override_runtime_env():
     # runtime_env is part of the agent baseline, so an explicit [env] literal wins.
     cfg = _cfg(env={"COPILOT_AUTO_UPDATE": "true"})
-    env = build_env(COPILOT, cfg, None, {})
+    env = build_env(COPILOT, cfg, NO_CONTEXT, {})
     assert env["COPILOT_AUTO_UPDATE"] == "true"
 
 
@@ -171,22 +173,28 @@ def _servers_config(directory, port):
         {"mcpServers": {"g": {"type": "http", "url": f"http://localhost:{port}/mcp"}}}))
 
 
-def _forwarded(tmp_path, monkeypatch, *, cwd, home, config=None, flag="-T"):
-    """The *flag* (``-T`` or ``-t``) operands pasta gets for a stubbed claude launch."""
+def _launch(tmp_path, monkeypatch, *, cwd, home, config=None):
+    """The spec and keyword arguments a stubbed claude launch hands ``sandbox.run``."""
     monkeypatch.setattr(run_mod, "ensure_store", lambda *a, **k: tmp_path / "store")
     monkeypatch.setattr(run_mod, "store_launch", lambda *a, **k: StoreLaunch(
         binds=(), path="/usr/bin", exec_path="/s/claude"))
     captured = {}
 
-    def fake_run(spec, *, ports=(), publish=(), gateway=None):
-        captured["argv"] = net.wrap_argv(
-            ["X"], gateway="10.0.2.2", ports=ports, publish=publish)
+    def fake_run(spec, **kwargs):
+        captured.update(spec=spec, kwargs=kwargs)
         return 0
 
     monkeypatch.setattr(run_mod.sandbox, "run", fake_run)
     assert run_mod.run(CLAUDE, config=parse_config(config or {}), cwd=cwd,
                        home=str(home), env={}) == 0
-    argv = captured["argv"]
+    return captured["spec"], captured["kwargs"]
+
+
+def _forwarded(tmp_path, monkeypatch, *, cwd, home, config=None, flag="-T"):
+    """The *flag* (``-T`` or ``-t``) operands pasta gets for a stubbed claude launch."""
+    _, kwargs = _launch(tmp_path, monkeypatch, cwd=cwd, home=home, config=config)
+    argv = net.wrap_argv(["X"], gateway="10.0.2.2", ports=kwargs["ports"],
+                         publish=kwargs["publish"])
     return [argv[i + 1] for i, tok in enumerate(argv) if tok == flag]
 
 
@@ -240,3 +248,25 @@ def test_run_hook_honours_config_env_claude_config_dir(tmp_path, monkeypatch):
     config = {"env": {"CLAUDE_CONFIG_DIR": str(alt)}}
     assert _forwarded(tmp_path, monkeypatch, cwd=str(work), home=home,
                       config=config) == ["2222"]
+
+
+def _device_binds(tmp_path, monkeypatch, *, cwd, home, config):
+    """The ``mode="dev"`` binds of the spec a stubbed claude launch would run."""
+    spec, _ = _launch(tmp_path, monkeypatch, cwd=cwd, home=home, config=config)
+    return [b for b in spec.binds if b.mode == "dev"]
+
+
+def test_run_binds_the_matched_context_devices(tmp_path, monkeypatch):
+    home, work = tmp_path / "home", tmp_path / "work"
+    (work / "lab").mkdir(parents=True)
+    home.mkdir()
+    config = {"contexts": [
+        {"name": "lab", "when": [str(work / "lab")], "devices": ["/dev/kvm"]},
+        {"name": "other", "when": [str(work)]},
+    ]}
+    assert _device_binds(tmp_path, monkeypatch, cwd=str(work / "lab"), home=home,
+                         config=config) == [
+        Bind("/dev/kvm", "/dev/kvm", mode="dev", optional=True)]
+    # Another context's devices are not bound.
+    assert _device_binds(tmp_path, monkeypatch, cwd=str(work), home=home,
+                         config=config) == []

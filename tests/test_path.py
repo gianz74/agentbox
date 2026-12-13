@@ -3,6 +3,7 @@ the launcher-prefix prepend + dedup applied by `store_launch` (in the store)."""
 
 from agentbox.agents import AGENTS
 from agentbox.config import parse_config
+from agentbox.mounts import NO_CONTEXT
 from agentbox.run import resolve_base_path
 from agentbox.sandbox import DEFAULT_PATH
 from agentbox.store import LAUNCHER_DIR, _dedup_path, store_launch
@@ -24,27 +25,27 @@ def _cfg(env=None, contexts=None):
 
 
 def test_unmentioned_falls_back_to_default():
-    assert resolve_base_path(_cfg(), None, HOST) == DEFAULT_PATH
+    assert resolve_base_path(_cfg(), NO_CONTEXT, HOST) == DEFAULT_PATH
 
 
 def test_literal_only_uses_config_value():
     cfg = _cfg(env={"PATH": "/opt/tools/bin"})
-    assert resolve_base_path(cfg, None, HOST) == "/opt/tools/bin"
+    assert resolve_base_path(cfg, NO_CONTEXT, HOST) == "/opt/tools/bin"
 
 
 def test_forward_only_uses_host_path():
     cfg = _cfg(env={"forward": ["PATH"]})
-    assert resolve_base_path(cfg, None, HOST) == HOST["PATH"]
+    assert resolve_base_path(cfg, NO_CONTEXT, HOST) == HOST["PATH"]
 
 
 def test_forward_with_unset_host_path_falls_back():
     cfg = _cfg(env={"forward": ["PATH"]})
-    assert resolve_base_path(cfg, None, {}) == DEFAULT_PATH
+    assert resolve_base_path(cfg, NO_CONTEXT, {}) == DEFAULT_PATH
 
 
 def test_literal_and_forward_prepends_literal_to_host():
     cfg = _cfg(env={"PATH": "/opt/tools/bin", "forward": ["PATH"]})
-    assert resolve_base_path(cfg, None, HOST) == "/opt/tools/bin:" + HOST["PATH"]
+    assert resolve_base_path(cfg, NO_CONTEXT, HOST) == "/opt/tools/bin:" + HOST["PATH"]
 
 
 def test_context_fragments_precede_global():

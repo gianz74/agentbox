@@ -23,7 +23,7 @@ import tempfile
 from . import sandbox
 from .agents.base import LaunchPlan
 from .config import load_user_config
-from .mounts import render, resolve, resolve_context
+from .mounts import render, resolve
 from .sandbox import DEFAULT_PATH, Bind, SandboxSpec, host_identity
 from .store import ensure_store, store_launch
 
@@ -99,8 +99,7 @@ def build_env(agent, config, matched, host_env) -> dict[str, str]:
     """
     env = _baseline_env(agent, host_env)
     _apply_env_scope(env, dict(config.env), config.forward, host_env)
-    if matched is not None:
-        _apply_env_scope(env, dict(matched.env), matched.forward, host_env)
+    _apply_env_scope(env, dict(matched.env), matched.forward, host_env)
     for key in _IDENTITY_ENV:
         env.pop(key, None)
     return env
@@ -131,8 +130,7 @@ def resolve_base_path(config, matched, host_env) -> str:
     stands.
     """
     fragments: list[str] = []
-    if matched is not None:
-        fragments += _path_sources(dict(matched.env), matched.forward, host_env)
+    fragments += _path_sources(dict(matched.env), matched.forward, host_env)
     fragments += _path_sources(dict(config.env), config.forward, host_env)
     return ":".join(fragments) if fragments else DEFAULT_PATH
 
@@ -224,13 +222,14 @@ def run(
     ensure_default_mount_sources(agent, h)
 
     resolution = resolve(config, agent, cwd, home=h)
-    matched = resolve_context(config, cwd)
+    matched = resolution.context
     rendered = render(resolution.mounts)
 
     cli_binds = tuple(
         Bind(m.path, m.path, mode="ro" if m.ro else "rw", optional=True)
         for m in mounts
     )
+    device_binds = tuple(Bind(d, d, mode="dev", optional=True) for d in matched.devices)
     setenv = build_env(agent, config, matched, host_env)
 
     # The launcher and hook staging directories hold per-launch files bound into
@@ -259,13 +258,12 @@ def run(
         spec = SandboxSpec(
             identity=ident,
             argv=plan.entry_argv,
-            binds=(*rendered.binds, *cli_binds, *plan.binds, *sl.binds),
+            binds=(*rendered.binds, *cli_binds, *device_binds, *plan.binds, *sl.binds),
             tmpfs=rendered.masks,
             setenv=setenv,
             path=sl.path,
             chdir=resolution.cwd,
         )
-        publish = matched.publish if matched is not None else ()
         return sandbox.run(
-            spec, ports=list(plan.ports), publish=publish, gateway=gateway
+            spec, ports=list(plan.ports), publish=matched.publish, gateway=gateway
         )

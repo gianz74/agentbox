@@ -134,6 +134,9 @@ class Context:
     # TCP ports a server inside the sandbox listens on that the host may reach:
     # each is bound on the host's loopback only and forwarded into the sandbox.
     publish: tuple[int, ...] = ()
+    # Host device nodes (under /dev) bound into the sandbox with device access
+    # kept (bwrap ``--dev-bind-try``), e.g. ``/dev/kvm`` to run QEMU/KVM inside.
+    devices: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -468,6 +471,7 @@ def _parse_context(
 
     env, forward = _parse_env(raw.get("env"), f"context {name!r}.env")
     publish = _parse_publish(raw.get("publish"), f"context {name!r}.publish")
+    devices = _parse_devices(raw.get("devices"), f"context {name!r}.devices")
 
     return Context(
         name=name,
@@ -476,7 +480,23 @@ def _parse_context(
         env=env,
         forward=forward,
         publish=publish,
+        devices=devices,
     )
+
+
+def _parse_devices(raw: object, where: str) -> tuple[str, ...]:
+    """Parse a context's ``devices`` list: absolute paths of device nodes under
+    ``/dev`` (e.g. ``/dev/kvm``). Anything else is rejected, so this key cannot
+    become a back door for ordinary read-write binds."""
+    if raw is None:
+        return ()
+    devices = _str_list(raw, where)
+    for i, dev in enumerate(devices):
+        if os.path.normpath(dev) != dev or not dev.startswith("/dev/"):
+            raise ConfigError(
+                f"{where}[{i}]: expected a device path under /dev, got {dev!r}"
+            )
+    return devices
 
 
 def _parse_publish(raw: object, where: str) -> tuple[int, ...]:
@@ -685,6 +705,7 @@ _DEFAULT_CONFIG_TOML = """\
 # include = ["acme-creds"]
 # env     = { DEPLOY_ENV = "work", forward = ["WORK_TOKEN"] }  # overrides global [env]
 # publish = [8000]  # host's 127.0.0.1:8000 reaches a server on 0.0.0.0:8000 inside
+# devices = ["/dev/kvm"]  # device nodes usable inside (e.g. QEMU/KVM); /dev only
 #   [[contexts.mounts]]
 #   path    = "~/work"  # whole-tree mount (broad)
 #   exclude = ["secrets"]  # masked: appears as an empty read-only dir

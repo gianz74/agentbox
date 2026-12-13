@@ -41,6 +41,7 @@ import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Literal
 
 BWRAP = "bwrap"
 _BWRAP_PACKAGE = "bubblewrap"
@@ -96,12 +97,17 @@ class Bind:
 
     ``optional`` uses bwrap's ``*-bind-try`` form, which silently skips a source
     that is absent on this machine (per-machine configs that reference paths only
-    some hosts have)."""
+    some hosts have). ``mode="dev"`` is a read-write bind that keeps device
+    nodes usable (bwrap's ``--dev-bind``), for a context's ``devices``."""
 
     src: str
     dest: str
-    mode: str = "ro"  # "ro" | "rw"
+    mode: Literal["ro", "rw", "dev"] = "ro"
     optional: bool = False
+
+
+# bwrap flag per :attr:`Bind.mode`; ``-try`` is appended for an optional bind.
+_BIND_FLAG = {"ro": "--ro-bind", "rw": "--bind", "dev": "--dev-bind"}
 
 
 @dataclass(frozen=True)
@@ -243,10 +249,10 @@ def build_argv(spec: SandboxSpec, *, etc_dir: str | os.PathLike[str]) -> list[st
     # path places the read-only claude store binds last and nothing configured
     # ahead of them can shadow the in-sandbox claude.
     for b in spec.binds:
-        if b.mode not in ("ro", "rw"):
+        flag = _BIND_FLAG.get(b.mode)
+        if flag is None:
             raise SandboxError(f"bind {b.dest}: invalid mode {b.mode!r}")
-        flag = ("--ro-bind" if b.mode == "ro" else "--bind") + ("-try" if b.optional else "")
-        argv += [flag, b.src, b.dest]
+        argv += [flag + ("-try" if b.optional else ""), b.src, b.dest]
 
     # Masking: an empty tmpfs over a sub-path of a bind above fully shadows the
     # real contents. Emitted after the binds (argv order) so each mask lands on

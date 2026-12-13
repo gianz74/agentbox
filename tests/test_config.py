@@ -614,3 +614,26 @@ def test_context_publish_invalid_rejected(tmp_path, value):
     with pytest.raises(ConfigError, match="publish"):
         load_config(_write(
             tmp_path, f'[[contexts]]\nname = "a"\nwhen = ["~/a"]\npublish = {value}\n'))
+
+
+def test_context_devices_parsed(tmp_path):
+    cfg = load_config(_write(tmp_path, """\
+[[contexts]]
+name    = "lab"
+when    = ["~/lab"]
+devices = ["/dev/kvm", "/dev/net/tun"]
+"""))
+    assert cfg.contexts[0].devices == ("/dev/kvm", "/dev/net/tun")
+
+
+def test_context_devices_absent_defaults_empty(tmp_path):
+    cfg = load_config(_write(tmp_path, '[[contexts]]\nname = "a"\nwhen = ["~/a"]\n'))
+    assert cfg.contexts[0].devices == ()
+
+
+@pytest.mark.parametrize(
+    "value", ['["/home/x"]', '["/dev/"]', '["/dev/../etc"]', '["dev/kvm"]', '[1]'])
+def test_context_devices_outside_dev_rejected(tmp_path, value):
+    with pytest.raises(ConfigError, match="devices"):
+        load_config(_write(
+            tmp_path, f'[[contexts]]\nname = "a"\nwhen = ["~/a"]\ndevices = {value}\n'))

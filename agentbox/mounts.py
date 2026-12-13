@@ -41,8 +41,9 @@ from dataclasses import dataclass
 from .config import Config, Context, MountSpec
 from .sandbox import Bind
 
-# The fallback context name for a cwd that matches no configured context.
-DEFAULT_CONTEXT = "default"
+# The fallback context for a cwd that matches no configured context: no `when`,
+# no mounts, env, ports or devices, so callers never special-case "no match".
+NO_CONTEXT = Context(name="default", when=())
 
 # Host locations a session must never use as its working directory. ``/``, ``$HOME``
 # and the ancestors of ``$HOME`` are handled inline; the roots below are matched
@@ -69,12 +70,12 @@ class MountError(Exception):
 class Resolution:
     """The resolved launch surface for one invocation.
 
-    ``context`` is the matched context name (``"default"`` when none matched).
+    ``context`` is the matched context (:data:`NO_CONTEXT` when none matched).
     ``cwd`` is the normalized working directory. ``mounts`` is the ordered,
     deduplicated effective bind set, including the cwd's own parity bind.
     """
 
-    context: str
+    context: Context
     cwd: str
     mounts: tuple[MountSpec, ...]
 
@@ -138,9 +139,9 @@ def _store_targets(agent, home: str) -> tuple[str, ...]:
 # --- context resolution ------------------------------------------------------
 
 
-def resolve_context(config: Config, cwd: str) -> Context | None:
+def resolve_context(config: Config, cwd: str) -> Context:
     """Return the context whose ``when`` has the longest prefix matching *cwd*, or
-    ``None`` if none match. Ties on prefix length resolve to config order (the
+    :data:`NO_CONTEXT` if none match. Ties on prefix length resolve to config order (the
     earlier context wins)."""
     cwd = _norm(cwd)
     best: tuple[int, Context] | None = None
@@ -149,7 +150,7 @@ def resolve_context(config: Config, cwd: str) -> Context | None:
             p = _norm(prefix)
             if _within(cwd, p) and (best is None or len(p) > best[0]):
                 best = (len(p), ctx)
-    return best[1] if best is not None else None
+    return best[1] if best is not None else NO_CONTEXT
 
 
 # --- guards ------------------------------------------------------------------
@@ -262,9 +263,7 @@ def resolve(config: Config, agent, cwd: str, *, home: str | None = None) -> Reso
     guard_store_shadow(config, agent, home=h)
 
     matched = resolve_context(config, cwd)
-    effective = _merge(
-        _default_mounts(agent, h), config.mounts, matched.mounts if matched else ()
-    )
+    effective = _merge(_default_mounts(agent, h), config.mounts, matched.mounts)
 
     _guard_cwd(cwd, effective, agent=agent, home=h)
 
@@ -273,7 +272,7 @@ def resolve(config: Config, agent, cwd: str, *, home: str | None = None) -> Reso
         mounts = (*effective, MountSpec(path=cwd, mode="rw"))
 
     return Resolution(
-        context=matched.name if matched is not None else DEFAULT_CONTEXT,
+        context=matched,
         cwd=cwd,
         mounts=_ordered(mounts),
     )

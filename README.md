@@ -146,6 +146,21 @@ published connection to the namespace's own address, not its loopback, so a
 server bound to `127.0.0.1` refuses it. Only the host itself can connect; the
 port is not open to the network.
 
+To run a VM inside the sandbox (QEMU/KVM), list the device under the context's
+`devices`; only paths under `/dev` are accepted:
+
+```toml
+[[contexts]]
+name    = "lab"
+when    = ["~/lab"]
+devices = ["/dev/kvm"]     # bound with bwrap --dev-bind-try
+```
+
+A plain bind would not do: bwrap mounts binds `nodev`, so opening the node fails
+with `EACCES`. The host user still needs access to the node (e.g. the logind
+`uaccess` ACL on `/dev/kvm`). Exposing `/dev/kvm` widens the kernel surface the
+sandbox can reach (the KVM ioctls); grant it only to the contexts that need it.
+
 The shipped default file documents every table inline; read it after the first
 run.
 

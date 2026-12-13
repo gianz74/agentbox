@@ -9,7 +9,7 @@ import pytest
 from agentbox.agents import AGENTS
 from agentbox.config import MountSpec, parse_config
 from agentbox.mounts import (
-    DEFAULT_CONTEXT,
+    NO_CONTEXT,
     MountError,
     Resolution,
     guard_store_shadow,
@@ -65,13 +65,13 @@ def test_equal_length_tie_resolves_to_config_order():
 def test_when_list_is_an_implicit_or():
     cfg = parse_config({"contexts": [{"name": "c", "when": ["~/a", "~/b"]}]})
     assert resolve_context(cfg, _h("b", "x")).name == "c"
-    assert resolve_context(cfg, _h("c", "x")) is None
+    assert resolve_context(cfg, _h("c", "x")) is NO_CONTEXT
 
 
 def test_prefix_match_respects_path_boundaries():
     # "~/work" must not match "~/workshop" (string-prefix but not a path prefix).
     cfg = parse_config({"contexts": [{"name": "c", "when": ["~/work"]}]})
-    assert resolve_context(cfg, _h("workshop")) is None
+    assert resolve_context(cfg, _h("workshop")) is NO_CONTEXT
     assert resolve_context(cfg, _h("work")).name == "c"
 
 
@@ -84,7 +84,7 @@ def test_unmatched_cwd_is_default_context_with_globals_and_cwd():
     )
     res = resolve(cfg, CLAUDE, _h("scratch", "thing"), home=HOME)
     assert isinstance(res, Resolution)
-    assert res.context == DEFAULT_CONTEXT
+    assert res.context is NO_CONTEXT
     # global baseline still present; the cwd is bound; no context mounts added.
     assert _h(".claude") in _paths(res)
     assert _h("scratch", "thing") in _paths(res)
@@ -132,7 +132,7 @@ def test_effective_set_is_global_plus_context_plus_cwd():
         }
     )
     res = resolve(cfg, CLAUDE, _h("work", "api"), home=HOME)
-    assert res.context == "api"
+    assert res.context.name == "api"
     paths = _paths(res)
     assert _h(".claude") in paths  # global
     assert _h(".ssh") in paths  # context
